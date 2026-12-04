@@ -18,15 +18,15 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
-      - name: Cache Protobuf dependency
-        id: protobuf-cache
+      - name: Cache extra Linux dependencies
+        id: extra-deps-cache
         uses: actions/cache@v4
         with:
-          path: .deps/protobuf
-          key: protobuf-v30.2-rocky8-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Telegram/build/docker/centos_env/Dockerfile') }}
+          path: .deps/local
+          key: linux-extra-deps-v1-rocky8-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Telegram/build/docker/centos_env/Dockerfile', '.github/workflows/build-linux.yml') }}
 
-      - name: Build Protobuf needed by this source revision
-        if: steps.protobuf-cache.outputs.cache-hit != 'true'
+      - name: Build extra dependencies needed by this source revision
+        if: steps.extra-deps-cache.outputs.cache-hit != 'true'
         run: |
           docker run --rm \
             --user "$(id -u):$(id -g)" \
@@ -35,18 +35,44 @@ jobs:
             ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
             bash -lc '
               set -euo pipefail
-              mkdir -p .deps
-              git clone --depth 1 --branch v30.2 https://github.com/protocolbuffers/protobuf.git .deps/protobuf-src
-              cmake -S .deps/protobuf-src -B .deps/protobuf-build \
+              mkdir -p .deps/local/lib .deps/local/include/tlottie
+
+              git clone --depth 1 --branch v3.2.4 https://github.com/ada-url/ada.git .deps/ada-src
+              cmake -S .deps/ada-src -B .deps/ada-build \
                 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_INSTALL_PREFIX=/usr/src/tdesktop/.deps/protobuf \
-                -Dprotobuf_BUILD_TESTS=OFF \
-                -Dprotobuf_BUILD_PROTOBUF_BINARIES=ON \
-                -Dprotobuf_BUILD_LIBPROTOC=ON \
-                -Dprotobuf_WITH_ZLIB=OFF
-              cmake --build .deps/protobuf-build --parallel 2
-              cmake --install .deps/protobuf-build
-              rm -rf .deps/protobuf-src .deps/protobuf-build
+                -DCMAKE_INSTALL_PREFIX=/usr/src/tdesktop/.deps/local \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DADA_TESTING=OFF \
+                -DADA_TOOLS=OFF \
+                -DADA_INCLUDE_URL_PATTERN=OFF
+              cmake --build .deps/ada-build --parallel 2
+              cmake --install .deps/ada-build
+              rm -rf .deps/ada-src .deps/ada-build
+
+              git init .deps/patches
+              git -C .deps/patches remote add origin https://github.com/desktop-app/patches.git
+              git -C .deps/patches fetch --depth=1 origin 519aaa084608fa6f9a2bfbd1959d133c44d94227
+              git -C .deps/patches reset --hard FETCH_HEAD
+
+              git init .deps/tlottie-src
+              git -C .deps/tlottie-src remote add origin https://github.com/dkaraush/tlottie.git
+              git -C .deps/tlottie-src fetch --depth=1 origin 31f1b542f88e7b4be9a01e749920d857535fc715
+              git -C .deps/tlottie-src reset --hard FETCH_HEAD
+              git -C .deps/tlottie-src apply /usr/src/tdesktop/.deps/patches/tlottie.patch
+
+              export RUSTUP_HOME=/opt/rust/rustup
+              export CARGO_HOME=/usr/src/tdesktop/.deps/cargo-home
+              export PATH="/opt/rust/cargo/bin:$PATH"
+              export CARGO_PROFILE_RELEASE_LTO=off
+              (
+                cd .deps/tlottie-src
+                cargo rustc --lib --release --locked \
+                  --features c-api --crate-type staticlib \
+                  --target x86_64-unknown-linux-gnu
+                objcopy --strip-debug target/x86_64-unknown-linux-gnu/release/libtlottie.a /usr/src/tdesktop/.deps/local/lib/libtlottie.a
+                cp include/tlottie.h /usr/src/tdesktop/.deps/local/include/tlottie/tlottie.h
+              )
+              rm -rf .deps/patches .deps/tlottie-src .deps/cargo-home
             '
 
       - name: Build with the upstream Linux build container
@@ -59,8 +85,7 @@ jobs:
             /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
             -D TDESKTOP_API_ID=2040 \
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 \
-            -D CMAKE_PREFIX_PATH=/usr/src/tdesktop/.deps/protobuf \
-            -D protobuf_FIND_VERSION_PRERELEASE= \
+            -D CMAKE_PREFIX_PATH=/usr/src/tdesktop/.deps/local \
             -D CMAKE_DISABLE_FIND_PACKAGE_libheif=ON
 
       - name: Upload Linux build output
